@@ -1279,6 +1279,7 @@ with tab_kalshi:
         day = day if day in bet_days else None
         bets, days = kalshi_bot.paper_bets(conn, show, day), kalshi_bot.daily_summary(conn)
         flags, status = kalshi_bot.flagged(conn, kalshi_bot.et_today()), kalshi_bot.last_status(conn)
+        games_today = len(nba_schedule.games_on(conn, kalshi_bot.et_today()))
         n_today, why_games = kalshi_bot.outlook(conn, kalshi_bot.et_today())
         today_bets = kalshi_bot.paper_bets(conn, 'Today') if why_games else None
     finally:
@@ -1294,7 +1295,11 @@ with tab_kalshi:
                  help="Price today's Kalshi contracts and record any new paper bets"):
         start_background(update=False, kalshi=True)
         st.rerun()
-    if status:
+    stale = status and pd.Timestamp(status[0]).tz_convert('America/New_York').date().isoformat() < kalshi_bot.et_today()
+    if stale:  # the last run was on an earlier day: its result (e.g. an ESPN outage) is old news
+        ui.bot_bar(True, ['<b>Not run yet today</b>' if games_today else '<b>No games today</b>',
+                          f'<span class="muted">last run {ui.esc(et_time(status[0]))}</span>'])
+    elif status:
         ui.bot_bar(not status[1].startswith('no bets:'),
                    [f"<b>Last run {ui.esc(et_time(status[0]))}</b>", ui.esc(status[1]),
                     '<span class="muted">checks every 15 minutes</span>'])
