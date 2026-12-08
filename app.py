@@ -23,6 +23,7 @@ from bet_signals import delete_prop, evaluate_prop, log_prop, prop_log_id, settl
 import background
 import kalshi_bot
 import nba_injuries
+import nba_lineups
 import nba_schedule
 import odds_fetcher
 from db import DB_PATH, connect, get_meta, init_db, recent_players, season_for_date, set_meta
@@ -175,14 +176,45 @@ def prop_teammates_out(pctx, game_date, player_id):
         return []
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def lineup_report(game_date):
+    """Posted starting lineups for today's games (ESPN), or None if unavailable. NBA_LINEUPS=0
+    turns it off. Cached for 5 minutes since lineups appear about 30 minutes before tip."""
+    if os.getenv('NBA_LINEUPS', '1') == '0':
+        return None
+    try:
+        return nba_lineups.fetch_lineups(game_date)
+    except Exception:  # offline, feed changed: minutes just use recent games
+        return None
+
+
+def prop_starters(pctx, game_date, player_id):
+    """Ids of the confirmed starters of `player_id`'s team for today's game, or None until the
+    lineup is posted (or for past/future dates)."""
+    if game_date != date.today().isoformat():
+        return None
+    try:
+        hist = pctx.player_history(player_id)
+        if hist is None or hist.empty:
+            return None
+        team = hist.iloc[-1]['team']
+        rep = lineup_report(game_date)
+        if rep is None or rep.empty:
+            return None
+        return nba_lineups.starter_ids(rep, team, pctx.team_players(team))
+    except Exception:
+        return None
+
+
 def run_prop(player_id, stat, line, over_odds, under_odds, opponent, minutes, game_date, book=None):
     """Evaluate one prop (typed or imported), keep it for display and log it."""
     try:
         ctx = prop_context(game_date, version)
         teammates_out = None if minutes is not None else prop_teammates_out(ctx, game_date, player_id)
+        starters = None if minutes is not None else prop_starters(ctx, game_date, player_id)
         r = evaluate_prop(ctx, player_id, stat, float(line), int(over_odds), int(under_odds),
                           opponent=opponent, minutes=minutes, min_ev=min_ev,
-                          teammates_out=teammates_out)
+                          teammates_out=teammates_out, starters=starters)
     except Exception as e:
         st.error(f"{type(e).__name__}: {e}")
         return
@@ -640,6 +672,10 @@ with tab_prop:
                           + ([('Push', '–', pct(r['p_push']), '–', '–')] if r['p_push'] > 0 else []), pick)
             opp_txt = ', '.join(f"{c} ×{f:.3f}" for c, f in r['opp_factors'].items())
             note = f"Bookmaker margin on this prop: {r['vig']:.1%}. Opponent adjustment: {opp_txt}. "
+            if r.get('lineup_minutes'):
+                lm = r['lineup_minutes']
+                note += (f"Confirmed lineup: {'starting' if lm['starting'] else 'not starting'} tonight, "
+                         f"{lm['delta']:+.1f} projected minutes vs his usual role. ")
             if r.get('injury_minutes'):
                 im = r['injury_minutes']
                 note += (f"Injury report: +{im['added']:.1f} projected minutes for "
