@@ -159,12 +159,30 @@ def bad_odds(prices):
     return [f"{o} isn't valid American odds (use e.g. -110 or +120)." for o in prices if -100 < o < 100]
 
 
+def prop_teammates_out(pctx, game_date, player_id):
+    """Teammates of `player_id` marked Out on today's injury report ([] when unavailable)."""
+    try:
+        hist = pctx.player_history(player_id)
+        if hist is None or hist.empty:
+            return []
+        team = hist.iloc[-1]['team']
+        inj = injuries_for(game_context(game_date, version), game_date)
+        if not inj:
+            return []
+        return [pid for pid, (status, _) in inj(team).items()
+                if status == nba_injuries.OUT and pid != int(player_id)]
+    except Exception:
+        return []
+
+
 def run_prop(player_id, stat, line, over_odds, under_odds, opponent, minutes, game_date, book=None):
     """Evaluate one prop (typed or imported), keep it for display and log it."""
     try:
         ctx = prop_context(game_date, version)
+        teammates_out = None if minutes is not None else prop_teammates_out(ctx, game_date, player_id)
         r = evaluate_prop(ctx, player_id, stat, float(line), int(over_odds), int(under_odds),
-                          opponent=opponent, minutes=minutes, min_ev=min_ev)
+                          opponent=opponent, minutes=minutes, min_ev=min_ev,
+                          teammates_out=teammates_out)
     except Exception as e:
         st.error(f"{type(e).__name__}: {e}")
         return
@@ -562,7 +580,8 @@ with tab_prop:
         game_date = c4.date_input("Game date", value=date.today())
         minutes = c5.number_input("Minutes (optional)", min_value=0.0, max_value=48.0, value=None, step=1.0,
                                   placeholder="model", help="Override projected minutes, e.g. for a known "
-                                  "minutes limit or a starter being out.")
+                                  "minutes limit. Left blank, minutes for teammates the injury report lists "
+                                  "as Out are redistributed automatically.")
         go = st.form_submit_button("Evaluate prop", type="primary", width="stretch")
 
     if go:
@@ -620,8 +639,13 @@ with tab_prop:
                             r['ev_under'])]
                           + ([('Push', '–', pct(r['p_push']), '–', '–')] if r['p_push'] > 0 else []), pick)
             opp_txt = ', '.join(f"{c} ×{f:.3f}" for c, f in r['opp_factors'].items())
-            st.caption(f"Bookmaker margin on this prop: {r['vig']:.1%}. Opponent adjustment: {opp_txt}. "
-                       f"Data through {r['last_game']}.")
+            note = f"Bookmaker margin on this prop: {r['vig']:.1%}. Opponent adjustment: {opp_txt}. "
+            if r.get('injury_minutes'):
+                im = r['injury_minutes']
+                note += (f"Injury report: +{im['added']:.1f} projected minutes for "
+                         f"{im['vacated']:.0f} vacated teammate minutes. ")
+            note += f"Data through {r['last_game']}."
+            st.caption(note)
         with right:
             st.altair_chart(prop_chart(r), width="stretch")
 

@@ -65,6 +65,18 @@ VAR_SCALE = {'PTS': 1.28, 'REB': 0.913, 'AST': 0.779, 'STL': 0.464, 'BLK': 0.468
              'FG3M': 0.749, 'PRA': 1.176, 'PR': 1.189, 'PA': 1.218, 'RA': 0.98, 'SB': 0.663}
 
 
+# From the 2025-26 backtest (research/backtest_2025_26/REPORT.md, section 3): when teammates
+# are out, a player picks up about 0.59 x (their vacated minutes) x (his own minutes / 240).
+VACATED_MIN_COEF = 0.59
+
+
+def adjust_minutes_for_absences(minutes_proj, vacated_minutes):
+    """Projected minutes after redistributing teammates' vacated minutes (injury report)."""
+    if vacated_minutes <= 0 or minutes_proj <= 0:
+        return minutes_proj
+    return minutes_proj + VACATED_MIN_COEF * vacated_minutes * minutes_proj / 240.0
+
+
 @dataclass
 class PropParams:
     # Defaults tuned walk-forward on 2022-23 (mean log-likelihood), checked on 2021-22 and 2023-24.

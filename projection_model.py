@@ -20,8 +20,9 @@ import pandas as pd
 from scipy import stats as sps
 
 from db import connect, find_players, season_for_date, team_abbr, to_date
-from feature_engineering import (PropParams, STATS, league_priors, opponent_factors,
-                                 parse_stat, project_from_history, team_games_with_allowed)
+from feature_engineering import (PropParams, STATS, adjust_minutes_for_absences, league_priors,
+                                 opponent_factors, parse_stat, project_from_history,
+                                 recency_weights, team_games_with_allowed)
 
 
 # ---------------------------------------------------------------------------
@@ -120,7 +121,21 @@ class PropContext:
     def player_history(self, player_id):
         return self._by_player.get(int(player_id))
 
-    def project(self, player_id, stat, opponent=None, minutes=None):
+    def minutes_projection(self, player_id):
+        """Recency-weighted recent minutes for a player, or None without enough history."""
+        hist = self.player_history(player_id)
+        if hist is None:
+            return None
+        hist = hist[hist['season'] > self.season - self.params.lookback_seasons]
+        if len(hist) > self.params.max_games:
+            hist = hist.iloc[-self.params.max_games:]
+        if len(hist) < self.params.min_games:
+            return None
+        w = recency_weights(hist['season'].to_numpy(), self.season,
+                            self.params.half_life_minutes, self.params.prev_season_weight)
+        return float((w * hist['minutes'].to_numpy(dtype=float)).sum() / w.sum())
+
+    def project(self, player_id, stat, opponent=None, minutes=None, teammates_out=None):
         hist = self.player_history(player_id)
         if hist is None:
             return None
@@ -130,6 +145,21 @@ class PropContext:
             if abbr is None:
                 raise ValueError(f"Unknown opponent {opponent!r}")
             opp = self.opp.get(abbr)
+        # Teammates out (injury report): redistribute their vacated minutes, unless the
+        # caller already set minutes by hand.
+        vacated = 0.0
+        if minutes is None and teammates_out:
+            for tid in teammates_out:
+                if int(tid) == int(player_id):
+                    continue
+                m = self.minutes_projection(tid)
+                if m:
+                    vacated += m
+            base = self.minutes_projection(player_id)
+            if base and vacated:
+                minutes = adjust_minutes_for_absences(base, vacated)
+            else:
+                vacated = 0.0
         res = project_from_history(hist, stat, self.season, self.priors, self.params,
                                    opp_factor=opp, minutes=minutes)
         if res is not None:
@@ -138,6 +168,9 @@ class PropContext:
                        team=last['team'], last_game=last['game_date'],
                        opponent=team_abbr(opponent) if opponent else None,
                        fair_line=fair_line(res['mean'], res['var'], res['stat']))
+            if vacated:
+                res['injury_minutes'] = {'vacated': vacated,
+                                         'added': res['minutes_proj'] - res['minutes_hist']}
         return res
 
 

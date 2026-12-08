@@ -92,6 +92,26 @@ def test_league_priors(league_conn):
     assert all(a >= 0 for a in pr['alpha'].values())
 
 
+def test_injury_minutes_adjustment(league_conn):
+    from feature_engineering import VACATED_MIN_COEF
+    dates = [r[0] for r in league_conn.execute(
+        "SELECT DISTINCT game_date FROM player_games WHERE season = 2025 ORDER BY game_date")]
+    ctx = PropContext(league_conn, dates[30])
+    team = ctx.player_games['team'].iloc[0]
+    pids = [int(p) for p in ctx.player_games[ctx.player_games['team'] == team]['player_id'].unique()]
+    pid, tid = pids[0], pids[1]
+    base = ctx.project(pid, 'PTS')
+    out = ctx.project(pid, 'PTS', teammates_out=[tid])
+    tm = ctx.minutes_projection(tid)
+    expect = base['minutes_proj'] + VACATED_MIN_COEF * tm * base['minutes_proj'] / 240.0
+    assert out['minutes_proj'] == pytest.approx(expect)
+    assert out['injury_minutes']['vacated'] == pytest.approx(tm)
+    assert out['mean'] > base['mean']
+    # an explicit minutes override wins over the injury adjustment
+    over = ctx.project(pid, 'PTS', minutes=20, teammates_out=[tid])
+    assert over['minutes_proj'] == 20 and 'injury_minutes' not in over
+
+
 def test_var_scale_per_stat():
     rng = np.random.default_rng(2)
     h = _hist(40, rng.poisson(24, 40))
