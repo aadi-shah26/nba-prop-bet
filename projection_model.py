@@ -20,7 +20,8 @@ import pandas as pd
 from scipy import stats as sps
 
 from db import connect, find_players, season_for_date, team_abbr, to_date
-from feature_engineering import (PropParams, STATS, adjust_minutes_for_absences, league_priors,
+from feature_engineering import (N_STARTERS, PropParams, STATS, adjust_minutes_for_absences,
+                                 adjust_minutes_for_role, league_priors,
                                  opponent_factors, parse_stat, project_from_history,
                                  recency_weights, team_games_with_allowed)
 
@@ -135,7 +136,26 @@ class PropContext:
                             self.params.half_life_minutes, self.params.prev_season_weight)
         return float((w * hist['minutes'].to_numpy(dtype=float)).sum() / w.sum())
 
-    def project(self, player_id, stat, opponent=None, minutes=None, teammates_out=None):
+    def team_players(self, team, days=30):
+        """player_id/player_name of players whose latest game was for `team` in the last `days`."""
+        last = self.player_games.sort_values(['game_date', 'game_id']).groupby('player_id').tail(1)
+        cut = (pd.Timestamp(self.game_date) - pd.Timedelta(days=days)).date().isoformat()
+        return last[(last['team'] == team) & (last['game_date'] >= cut)][['player_id', 'player_name']]
+
+    def expected_starters(self, team, exclude=()):
+        """The team's five players with the most recent minutes (excluding `exclude`): the
+        lineup his recent minutes assume. Returns a set of player ids."""
+        ex = {int(x) for x in exclude}
+        mins = {}
+        for pid in self.team_players(team)['player_id']:
+            pid = int(pid)
+            m = None if pid in ex else self.minutes_projection(pid)
+            if m:
+                mins[pid] = m
+        return set(sorted(mins, key=mins.get, reverse=True)[:N_STARTERS])
+
+    def project(self, player_id, stat, opponent=None, minutes=None, teammates_out=None,
+                starters=None):
         hist = self.player_history(player_id)
         if hist is None:
             return None
@@ -147,17 +167,31 @@ class PropContext:
             opp = self.opp.get(abbr)
         # Teammates out (injury report): redistribute their vacated minutes, unless the
         # caller already set minutes by hand.
-        vacated = 0.0
-        if minutes is None and teammates_out:
+        vacated = added = 0.0
+        role = None
+        base = None
+        if minutes is None and starters and len(starters) == N_STARTERS:
+            # Confirmed lineup: shift minutes only if tonight's role differs from his usual one.
+            team = hist.iloc[-1]['team']
+            base = self.minutes_projection(player_id)
+            if base:
+                expected = self.expected_starters(team, exclude=teammates_out or ())
+                is_start = int(player_id) in {int(x) for x in starters}
+                if is_start != (int(player_id) in expected):
+                    minutes = adjust_minutes_for_role(base, is_start, not is_start)
+                    role = {'starting': is_start, 'delta': minutes - base}
+        if (minutes is None or role) and teammates_out:
             for tid in teammates_out:
                 if int(tid) == int(player_id):
                     continue
                 m = self.minutes_projection(tid)
                 if m:
                     vacated += m
-            base = self.minutes_projection(player_id)
+            base = base or self.minutes_projection(player_id)
             if base and vacated:
-                minutes = adjust_minutes_for_absences(base, vacated)
+                pre = minutes if role else base
+                minutes = adjust_minutes_for_absences(pre, vacated)
+                added = minutes - pre
             else:
                 vacated = 0.0
         res = project_from_history(hist, stat, self.season, self.priors, self.params,
@@ -168,9 +202,11 @@ class PropContext:
                        team=last['team'], last_game=last['game_date'],
                        opponent=team_abbr(opponent) if opponent else None,
                        fair_line=fair_line(res['mean'], res['var'], res['stat']))
+            if role:
+                res['lineup_minutes'] = role
             if vacated:
                 res['injury_minutes'] = {'vacated': vacated,
-                                         'added': res['minutes_proj'] - res['minutes_hist']}
+                                         'added': added}
         return res
 
 

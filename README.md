@@ -43,7 +43,10 @@ uses the saved data. To turn the automatic pull off, set `NBA_AUTO_UPDATE=0`.
 Use **Minutes (optional)** when you know something the model doesn't — a minutes limit, or a
 starter out who will push this player's minutes up. Left blank, minutes for teammates today's
 injury report lists as **Out** are redistributed automatically (about 0.59 x vacated minutes x
-the player's own minutes / 240, measured in `research/backtest_2025_26`).
+the player's own minutes / 240, measured in `research/backtest_2025_26`). Once a team's starting
+lineup is posted (about 30 minutes before tip, read from ESPN by `nba_lineups.py`; `NBA_LINEUPS=0`
+turns it off), a player whose role differs from his usual one (a surprise starter, or a regular
+starter left out) gets +/-4.8 minutes, the effect of starting measured in the same backtest.
 
 Stats: points, rebounds, assists, 3-pointers made, PRA, PR, PA, RA, steals, blocks,
 steals+blocks, turnovers.

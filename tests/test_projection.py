@@ -121,3 +121,74 @@ def test_var_scale_per_stat():
     assert lo['mean'] == pytest.approx(hi['mean'])
     assert hi['alpha'] == pytest.approx(4 * lo['alpha'])
     assert flat['alpha'] == pytest.approx(hi['alpha'])
+
+
+def test_confirmed_starters_minutes(league_conn):
+    from feature_engineering import START_MIN_COEF
+    from nba_lineups import starter_ids
+    import pandas as pd
+    dates = [r[0] for r in league_conn.execute(
+        "SELECT DISTINCT game_date FROM player_games WHERE season = 2025 ORDER BY game_date")]
+    ctx = PropContext(league_conn, dates[30])
+    team = ctx.player_games['team'].iloc[0]
+    # the fixture's teams are tiny: treat seven league players as one roster
+    pool = ctx.player_games.drop_duplicates('player_id')[['player_id', 'player_name']]
+    pool = pool[[ctx.minutes_projection(p) is not None for p in pool['player_id']]].head(7)
+    assert len(pool) == 7
+    ctx.team_players = lambda team, days=30: pool
+    expected = ctx.expected_starters(team)
+    assert len(expected) == 5
+    others = [int(p) for p in pool['player_id'] if int(p) not in expected]
+    usual, bench = sorted(expected)[0], others[0]
+    # lineup posted exactly as expected: no change
+    same = ctx.project(usual, 'PTS', starters=expected)
+    assert 'lineup_minutes' not in same
+    assert same['minutes_proj'] == pytest.approx(ctx.project(usual, 'PTS')['minutes_proj'])
+    # a surprise starter gains the coefficient; a usual starter left out loses it
+    swapped = (set(expected) - {usual}) | {bench}
+    up = ctx.project(bench, 'PTS', starters=swapped)
+    assert up['lineup_minutes']['starting']
+    assert up['minutes_proj'] == pytest.approx(ctx.minutes_projection(bench) + START_MIN_COEF)
+    down = ctx.project(usual, 'PTS', starters=swapped)
+    assert not down['lineup_minutes']['starting']
+    assert down['minutes_proj'] == pytest.approx(ctx.minutes_projection(usual) - START_MIN_COEF)
+    # a manual minutes override wins; an incomplete lineup is ignored
+    assert 'lineup_minutes' not in ctx.project(bench, 'PTS', minutes=20, starters=swapped)
+    assert 'lineup_minutes' not in ctx.project(bench, 'PTS', starters=set(list(swapped)[:4]))
+    # starters combine with injuries
+    both = ctx.project(bench, 'PTS', starters=swapped, teammates_out=[others[1]])
+    assert both['lineup_minutes']['starting']
+    assert both['minutes_proj'] > up['minutes_proj']
+    assert both['injury_minutes']['added'] == pytest.approx(both['minutes_proj'] - up['minutes_proj'])
+    # an Out teammate no longer counts as an expected starter: the next man up is not a surprise
+    assert 'lineup_minutes' not in ctx.project(bench, 'PTS', starters=swapped, teammates_out=[usual])
+
+
+def test_starter_ids_needs_all_five():
+    import pandas as pd
+    from nba_lineups import starter_ids
+    lineups = pd.DataFrame({'team': ['BOS'] * 5, 'player_name': ['Jayson Tatum', 'Derrick White',
+                            'Paul George', 'Neemias Queta', 'Jordan Walsh']})
+    players = pd.DataFrame({'player_id': [1, 2, 3, 4, 5, 6],
+                            'player_name': ['Jayson Tatum', 'Derrick White', 'Paul George',
+                                            'Neemias Queta', 'Jordan Walsh', 'Sam Hauser']})
+    assert starter_ids(lineups, 'BOS', players) == {1, 2, 3, 4, 5}
+    assert starter_ids(lineups, 'BOS', players.iloc[[0, 1, 2, 3, 5]]) is None   # one unmatched
+    assert starter_ids(lineups, 'ATL', players) is None
+
+
+def test_fetch_lineups_skips_unposted_teams(monkeypatch):
+    import nba_lineups
+    monkeypatch.setattr(nba_lineups, 'team_abbr', lambda n: {'Boston Celtics': 'BOS', 'Atlanta Hawks': 'ATL'}[n])
+    def get(url, params=None):
+        if 'scoreboard' in url:
+            return {'events': [{'id': '9', 'competitions': [{'competitors': [
+                {'id': '2', 'team': {'displayName': 'Boston Celtics'}},
+                {'id': '1', 'team': {'displayName': 'Atlanta Hawks'}}]}]}]}
+        if url.endswith('/competitors/2/roster'):
+            return {'entries': [{'starter': True, 'athlete': {'$ref': f'http://x/{i}'}} for i in range(5)]}
+        if url.endswith('/competitors/1/roster'):
+            return {'entries': [{'starter': i < 3, 'athlete': {'$ref': f'http://x/{i}'}} for i in range(12)]}
+        return {'fullName': 'P' + url[-1]}
+    df = nba_lineups.fetch_lineups('2026-12-08', get=get)
+    assert set(df['team']) == {'BOS'} and len(df) == 5

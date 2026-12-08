@@ -70,6 +70,20 @@ VAR_SCALE = {'PTS': 1.28, 'REB': 0.913, 'AST': 0.779, 'STL': 0.464, 'BLK': 0.468
 VACATED_MIN_COEF = 0.59
 
 
+# Confirmed starting lineups: starting is worth about +4.8 minutes on its own (same report).
+# The player's recent minutes already reflect his usual role, so it is applied only when tonight's
+# role differs from it: a surprise starter gains it, a usual starter benched loses it.
+START_MIN_COEF = 4.8
+N_STARTERS = 5
+
+
+def adjust_minutes_for_role(minutes_proj, starting, expected_starting):
+    """Projected minutes after tonight's confirmed role vs the role his recent minutes assume."""
+    if starting == expected_starting or minutes_proj <= 0:
+        return minutes_proj
+    return max(minutes_proj + (START_MIN_COEF if starting else -START_MIN_COEF), 0.0)
+
+
 def adjust_minutes_for_absences(minutes_proj, vacated_minutes):
     """Projected minutes after redistributing teammates' vacated minutes (injury report)."""
     if vacated_minutes <= 0 or minutes_proj <= 0:
