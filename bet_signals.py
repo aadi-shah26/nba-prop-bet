@@ -30,10 +30,11 @@ DISAGREE_WARN = 0.12     # model vs market gap that usually means missing news
 
 
 def evaluate_prop(ctx, player_id, stat, line, over_odds=-110, under_odds=-110,
-                  opponent=None, minutes=None, min_ev=MIN_EV, teammates_out=None):
+                  opponent=None, minutes=None, min_ev=MIN_EV, teammates_out=None,
+                  starters=None):
     stat = parse_stat(stat)
     p = ctx.project(player_id, stat, opponent=opponent, minutes=minutes,
-                    teammates_out=teammates_out)
+                    teammates_out=teammates_out, starters=starters)
     if p is None:
         return None
     p_over, p_under, p_push = line_probs(p['mean'], p['var'], line, stat)
@@ -74,6 +75,10 @@ def print_eval(r):
     print(f"{'=' * 70}")
     print(f"Projection:   {r['mean']:.2f} ± {r['sd']:.2f}    fair line {r['fair_line']:g}    "
           f"minutes {r['minutes_proj']:.1f}")
+    if r.get('lineup_minutes'):
+        lm = r['lineup_minutes']
+        print(f"Lineup:       {'starting' if lm['starting'] else 'benched'} tonight, "
+              f"{lm['delta']:+.1f} min vs his usual role")
     if r.get('injury_minutes'):
         im = r['injury_minutes']
         print(f"Injury report: +{im['added']:.1f} min for {im['vacated']:.0f} vacated teammate minutes")
